@@ -1,0 +1,53 @@
+name: facefind
+description: Application de reconnaissance faciale dans la galerie photo
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # UI / Icons
+  cupertino_icons: ^1.0.8
+  google_fonts: ^6.2.1
+
+  # Image Picking & Gallery Access
+  image_picker: ^1.1.2
+  photo_manager: ^3.3.0
+
+  # Permissions
+  permission_handler: ^11.3.1
+
+  # ML Kit - Face Detection
+  google_mlkit_face_detection: ^0.11.0
+
+  # TFLite - Face Recognition (MobileFaceNet)
+  tflite_flutter: ^0.12.1
+
+  # Image Processing
+  image: ^4.2.0
+
+  # State Management
+  provider: ^6.1.2
+
+  # Storage
+  shared_preferences: ^2.3.2
+  path_provider: ^2.1.4
+
+  # Utils
+  path: ^1.9.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/models/
+    - assets/images/
