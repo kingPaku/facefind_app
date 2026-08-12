@@ -1,15 +1,22 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
-import 'package:image/image.dart' as img;
+import 'dart:typed_data';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 import '../core/constants/app_constants.dart';
 import '../core/utils/face_match_scoring.dart';
+import '../core/utils/face_preprocessing.dart';
 
 /// Service de reconnaissance faciale via TFLite (MobileFaceNet)
 /// Pipeline : image → crop visage → resize 112x112 → normalisation → embedding 192D
+///
+/// Tout le travail lourd est hors du thread UI :
+/// - le décodage/prétraitement des images tourne dans un isolate ([Isolate.run])
+/// - l'inférence TFLite passe par un [IsolateInterpreter]
 class FaceRecognitionService {
   Interpreter? _interpreter;
+  IsolateInterpreter? _isolateInterpreter;
   bool _isInitialized = false;
 
   /// Initialise le modèle TFLite depuis les assets
@@ -17,6 +24,8 @@ class FaceRecognitionService {
     if (_isInitialized) return;
     try {
       _interpreter = await Interpreter.fromAsset(AppConstants.modelPath);
+      _isolateInterpreter =
+          await IsolateInterpreter.create(address: _interpreter!.address);
       _isInitialized = true;
     } catch (e) {
       throw Exception(
@@ -33,59 +42,41 @@ class FaceRecognitionService {
     String imagePath,
     Face face,
   ) async {
-    if (!_isInitialized) await initialize();
-
     try {
-      // 1. Charger l'image depuis le disque
       final imageBytes = await File(imagePath).readAsBytes();
-
-      // 2. Décoder l'image
-      final decodedImage = img.decodeImage(imageBytes);
-      if (decodedImage == null) return null;
-
-      return getEmbeddingFromImage(decodedImage, face);
+      final embeddings = await getEmbeddingsFromBytes(imageBytes, [face]);
+      return embeddings.isEmpty ? null : embeddings.first;
     } catch (e) {
       return null;
     }
   }
 
-  /// Extrait l'embedding depuis un objet [img.Image] déjà décodé
-  Future<List<double>?> getEmbeddingFromImage(
-    img.Image decodedImage,
-    Face face,
+  /// Extrait les embeddings de tous les [faces] présents dans une image.
+  /// L'image n'est décodée qu'une seule fois, dans un isolate dédié.
+  /// Les visages dont l'extraction échoue sont ignorés.
+  Future<List<List<double>>> getEmbeddingsFromBytes(
+    Uint8List imageBytes,
+    List<Face> faces,
   ) async {
     if (!_isInitialized) await initialize();
+    if (faces.isEmpty) return const [];
 
-    try {
-      // 1. Recadrer le visage avec une marge de 20%
-      final croppedFace = _cropFace(decodedImage, face);
-      if (croppedFace == null) return null;
+    final request = FacePreprocessRequest(
+      imageBytes: imageBytes,
+      faces: faces.map(_toCropSpec).toList(),
+      inputSize: AppConstants.modelInputSize,
+    );
 
-      // 2. Redimensionner à 112x112 (taille requise par MobileFaceNet)
-      final resized = img.copyResize(
-        croppedFace,
-        width: AppConstants.modelInputSize,
-        height: AppConstants.modelInputSize,
-        interpolation: img.Interpolation.linear,
-      );
+    // Décodage + crop + resize + normalisation hors du thread UI
+    final inputs = await Isolate.run(() => preprocessFaces(request));
 
-      // 3. Préparer le tenseur d'entrée [1, 112, 112, 3]
-      final input = _imageToInput(resized);
-
-      // 4. Préparer le tenseur de sortie [1, 192]
-      final output = [
-        List.filled(AppConstants.embeddingSize, 0.0),
-      ];
-
-      // 5. Inférence TFLite
-      _interpreter!.run(input, output);
-
-      // 6. Normalisation L2 de l'embedding
-      final embedding = List<double>.from(output[0]);
-      return _l2Normalize(embedding);
-    } catch (e) {
-      return null;
+    final embeddings = <List<double>>[];
+    for (final input in inputs) {
+      if (input == null) continue;
+      final embedding = await _runInference(input);
+      if (embedding != null) embeddings.add(embedding);
     }
+    return embeddings;
   }
 
   /// Calcule la distance euclidienne entre deux embeddings.
@@ -127,40 +118,34 @@ class FaceRecognitionService {
   // Méthodes privées
   // ============================================================
 
-  /// Recadre le visage depuis l'image en ajoutant une marge de 20%
-  img.Image? _cropFace(img.Image image, Face face) {
+  FaceCropSpec _toCropSpec(Face face) {
     final bb = face.boundingBox;
-    final margin = (bb.width * 0.20).toInt();
-
-    final x = (bb.left - margin).toInt().clamp(0, image.width - 1);
-    final y = (bb.top - margin).toInt().clamp(0, image.height - 1);
-    final w = (bb.width + margin * 2).toInt().clamp(1, image.width - x);
-    final h = (bb.height + margin * 2).toInt().clamp(1, image.height - y);
-
-    if (w <= 0 || h <= 0) return null;
-    return img.copyCrop(image, x: x, y: y, width: w, height: h);
+    return FaceCropSpec(
+      left: bb.left,
+      top: bb.top,
+      width: bb.width,
+      height: bb.height,
+    );
   }
 
-  /// Convertit une image 112x112 en tenseur [1, 112, 112, 3] float32
-  /// Normalise les pixels de [0,255] vers [-1, 1] (requis par MobileFaceNet)
-  List<List<List<List<double>>>> _imageToInput(img.Image image) {
-    return List.generate(
-      1,
-      (_) => List.generate(
-        image.height,
-        (y) => List.generate(
-          image.width,
-          (x) {
-            final pixel = image.getPixel(x, y);
-            return [
-              (pixel.r.toDouble() / 127.5) - 1.0,
-              (pixel.g.toDouble() / 127.5) - 1.0,
-              (pixel.b.toDouble() / 127.5) - 1.0,
-            ];
-          },
-        ),
-      ),
-    );
+  /// Lance l'inférence TFLite (dans l'isolate de l'interpréteur)
+  /// et retourne l'embedding normalisé L2.
+  Future<List<double>?> _runInference(Float32List input) async {
+    try {
+      final output = [List.filled(AppConstants.embeddingSize, 0.0)];
+      await _isolateInterpreter!.run(
+        input.reshape([
+          1,
+          AppConstants.modelInputSize,
+          AppConstants.modelInputSize,
+          3,
+        ]),
+        output,
+      );
+      return _l2Normalize(List<double>.from(output[0]));
+    } catch (e) {
+      return null;
+    }
   }
 
   /// Normalisation L2 du vecteur d'embedding
@@ -176,7 +161,10 @@ class FaceRecognitionService {
 
   /// Libère les ressources de l'interpréteur TFLite
   void dispose() {
+    _isolateInterpreter?.close();
     _interpreter?.close();
+    _isolateInterpreter = null;
+    _interpreter = null;
     _isInitialized = false;
   }
 }

@@ -39,6 +39,7 @@ dependencies:
 
   # Utils
   path: ^1.9.0
+  sqflite: ^2.4.3
 
 dev_dependencies:
   flutter_test:

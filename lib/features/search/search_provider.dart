@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:photo_manager/photo_manager.dart';
 import '../../core/constants/app_constants.dart';
+import '../../core/utils/face_match_scoring.dart';
 import '../../models/face_match.dart';
 import '../../services/face_detection_service.dart';
 import '../../services/face_recognition_service.dart';
@@ -232,48 +234,50 @@ class SearchProvider extends ChangeNotifier {
       final faces = await _detectionService.detectFacesFromPath(path);
       if (faces.isEmpty) return null;
 
-      // 3. Comparer chaque visage détecté avec la référence et garder le meilleur score.
-      FaceMatch? bestMatch;
-      for (final face in faces) {
-        final embedding =
-            await _recognitionService.getEmbeddingFromPath(path, face);
-        if (embedding == null) continue;
+      // 3. Extraire les embeddings de tous les visages
+      //    (décodage unique de l'image, hors thread UI)
+      final imageBytes = await File(path).readAsBytes();
+      final embeddings =
+          await _recognitionService.getEmbeddingsFromBytes(imageBytes, faces);
 
-        final distance = FaceRecognitionService.euclideanDistance(
-          _referenceEmbedding!,
-          embedding,
-        );
-
-        if (!FaceRecognitionService.isMatch(_referenceEmbedding!, embedding)) {
-          continue;
-        }
-
-        final confidence = FaceRecognitionService.matchConfidence(
-          _referenceEmbedding!,
-          embedding,
-        );
-        final thumbnail = await _galleryService.getAssetThumbnail(asset);
-        final candidate = FaceMatch(
-          assetId: asset.id,
-          filePath: path,
-          thumbnail: thumbnail,
-          confidence: confidence,
-          distance: distance,
-          dateCreated: asset.createDateTime,
-        );
-
-        if (bestMatch == null || candidate.confidence > bestMatch.confidence) {
-          bestMatch = candidate;
-        }
-      }
-
-      return bestMatch;
+      return _bestMatchForAsset(asset, path, embeddings);
     } catch (e) {
       // Photo corrompue ou inaccessible → on passe
       debugPrint('Erreur traitement asset ${asset.id}: $e');
     }
 
     return null;
+  }
+
+  /// Compare chaque embedding avec la référence et construit le meilleur match.
+  Future<FaceMatch?> _bestMatchForAsset(
+    AssetEntity asset,
+    String? path,
+    List<List<double>> embeddings,
+  ) async {
+    double? bestDistance;
+    for (final embedding in embeddings) {
+      final distance = FaceRecognitionService.euclideanDistance(
+        _referenceEmbedding!,
+        embedding,
+      );
+      if (!isMatchByDistance(distance)) continue;
+      if (bestDistance == null || distance < bestDistance) {
+        bestDistance = distance;
+      }
+    }
+
+    if (bestDistance == null) return null;
+
+    final thumbnail = await _galleryService.getAssetThumbnail(asset);
+    return FaceMatch(
+      assetId: asset.id,
+      filePath: path,
+      thumbnail: thumbnail,
+      confidence: distanceToConfidence(bestDistance),
+      distance: bestDistance,
+      dateCreated: asset.createDateTime,
+    );
   }
 
   @override
