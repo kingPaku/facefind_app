@@ -5,6 +5,7 @@ import 'package:photo_manager/photo_manager.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/utils/face_match_scoring.dart';
 import '../../models/face_match.dart';
+import '../../services/embedding_cache_service.dart';
 import '../../services/face_detection_service.dart';
 import '../../services/face_recognition_service.dart';
 import '../../services/gallery_service.dart';
@@ -15,6 +16,7 @@ class SearchProvider extends ChangeNotifier {
   final FaceDetectionService _detectionService = FaceDetectionService();
   final FaceRecognitionService _recognitionService = FaceRecognitionService();
   final GalleryService _galleryService = GalleryService();
+  final EmbeddingCacheService _cacheService = EmbeddingCacheService();
   final ImagePicker _imagePicker = ImagePicker();
 
   // === État de la photo de référence ===
@@ -226,21 +228,49 @@ class SearchProvider extends ChangeNotifier {
 
   Future<FaceMatch?> _processAsset(AssetEntity asset) async {
     try {
-      // 1. Obtenir le chemin du fichier
-      final path = await _galleryService.getAssetPath(asset);
-      if (path == null) return null;
+      final modifiedMs = asset.modifiedDateTime.millisecondsSinceEpoch;
 
-      // 2. Détecter les visages
-      final faces = await _detectionService.detectFacesFromPath(path);
-      if (faces.isEmpty) return null;
+      // 1. Consulter le cache : si la photo a déjà été analysée et n'a pas
+      //    changé, on réutilise ses embeddings sans aucun travail ML.
+      String? path;
+      var embeddings = await _cacheService.get(asset.id, modifiedMs);
 
-      // 3. Extraire les embeddings de tous les visages
-      //    (décodage unique de l'image, hors thread UI)
-      final imageBytes = await File(path).readAsBytes();
-      final embeddings =
-          await _recognitionService.getEmbeddingsFromBytes(imageBytes, faces);
+      if (embeddings == null) {
+        // 2. Cache manquant → détection + extraction, puis mise en cache
+        path = await _galleryService.getAssetPath(asset);
+        if (path == null) return null;
 
-      return _bestMatchForAsset(asset, path, embeddings);
+        final faces = await _detectionService.detectFacesFromPath(path);
+        if (faces.isEmpty) {
+          await _cacheService.put(asset.id, modifiedMs, const []);
+          return null;
+        }
+
+        // Décodage unique de l'image, hors thread UI
+        final imageBytes = await File(path).readAsBytes();
+        embeddings = await _recognitionService.getEmbeddingsFromBytes(
+          imageBytes,
+          faces,
+        );
+        await _cacheService.put(asset.id, modifiedMs, embeddings);
+      }
+
+      // 3. Comparer chaque embedding avec la référence
+      final bestDistance = _bestDistance(embeddings);
+      if (bestDistance == null) return null;
+
+      // Le chemin n'est résolu que pour les photos qui matchent
+      path ??= await _galleryService.getAssetPath(asset);
+      final thumbnail = await _galleryService.getAssetThumbnail(asset);
+
+      return FaceMatch(
+        assetId: asset.id,
+        filePath: path,
+        thumbnail: thumbnail,
+        confidence: distanceToConfidence(bestDistance),
+        distance: bestDistance,
+        dateCreated: asset.createDateTime,
+      );
     } catch (e) {
       // Photo corrompue ou inaccessible → on passe
       debugPrint('Erreur traitement asset ${asset.id}: $e');
@@ -249,41 +279,27 @@ class SearchProvider extends ChangeNotifier {
     return null;
   }
 
-  /// Compare chaque embedding avec la référence et construit le meilleur match.
-  Future<FaceMatch?> _bestMatchForAsset(
-    AssetEntity asset,
-    String? path,
-    List<List<double>> embeddings,
-  ) async {
-    double? bestDistance;
+  /// Retourne la plus petite distance sous le seuil, ou null si aucun match.
+  double? _bestDistance(List<List<double>> embeddings) {
+    double? best;
     for (final embedding in embeddings) {
       final distance = FaceRecognitionService.euclideanDistance(
         _referenceEmbedding!,
         embedding,
       );
       if (!isMatchByDistance(distance)) continue;
-      if (bestDistance == null || distance < bestDistance) {
-        bestDistance = distance;
+      if (best == null || distance < best) {
+        best = distance;
       }
     }
-
-    if (bestDistance == null) return null;
-
-    final thumbnail = await _galleryService.getAssetThumbnail(asset);
-    return FaceMatch(
-      assetId: asset.id,
-      filePath: path,
-      thumbnail: thumbnail,
-      confidence: distanceToConfidence(bestDistance),
-      distance: bestDistance,
-      dateCreated: asset.createDateTime,
-    );
+    return best;
   }
 
   @override
   void dispose() {
     _detectionService.dispose();
     _recognitionService.dispose();
+    _cacheService.close();
     super.dispose();
   }
 }
