@@ -120,11 +120,17 @@ class FaceRecognitionService {
 
   FaceCropSpec _toCropSpec(Face face) {
     final bb = face.boundingBox;
+    final leftEye = face.landmarks[FaceLandmarkType.leftEye]?.position;
+    final rightEye = face.landmarks[FaceLandmarkType.rightEye]?.position;
     return FaceCropSpec(
       left: bb.left,
       top: bb.top,
       width: bb.width,
       height: bb.height,
+      leftEyeX: leftEye?.x.toDouble(),
+      leftEyeY: leftEye?.y.toDouble(),
+      rightEyeX: rightEye?.x.toDouble(),
+      rightEyeY: rightEye?.y.toDouble(),
     );
   }
 
