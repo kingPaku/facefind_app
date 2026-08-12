@@ -61,8 +61,13 @@ List<Float32List?> preprocessFaces(FacePreprocessRequest request) {
     return List<Float32List?>.filled(request.faces.length, null);
   }
 
+  // Applique l'orientation EXIF : ML Kit (InputImage.fromFilePath) en tient
+  // compte pour ses bounding boxes, les pixels doivent donc être orientés
+  // de la même façon avant le crop.
+  final oriented = img.bakeOrientation(decoded);
+
   return request.faces
-      .map((spec) => _prepareFace(decoded, spec, request.inputSize))
+      .map((spec) => _prepareFace(oriented, spec, request.inputSize))
       .toList();
 }
 

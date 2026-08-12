@@ -11,10 +11,12 @@ class GalleryService {
     return ps.isAuth || ps.hasAccess;
   }
 
-  /// Vérifie si la permission est déjà accordée
+  /// Vérifie si la permission est déjà accordée, sans déclencher
+  /// la boîte de dialogue système
   Future<bool> hasPermission() async {
-    final PermissionState ps =
-        await PhotoManager.requestPermissionExtend();
+    final PermissionState ps = await PhotoManager.getPermissionState(
+      requestOption: const PermissionRequestOption(),
+    );
     return ps.isAuth || ps.hasAccess;
   }
 

@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <!-- Accès internet pour google_mlkit (téléchargement modèle si nécessaire) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Caméra pour la capture de la photo de référence (image_picker
+         demande la permission au runtime dès qu'elle est déclarée ici) -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <application
         android:label="FaceFind"

@@ -79,7 +79,9 @@ class _ResultsScreenState extends State<ResultsScreen>
                   // Grille de résultats
                   Expanded(
                     child: matches.isEmpty
-                        ? _buildEmptyState(provider)
+                        ? (allMatches.isNotEmpty && _filterQuality != null
+                            ? _buildFilteredEmptyState()
+                            : _buildEmptyState(provider))
                         : _buildResultsGrid(matches),
                   ),
                 ],
@@ -427,6 +429,61 @@ class _ResultsScreenState extends State<ResultsScreen>
                 provider.reset();
                 Navigator.popUntil(context, (r) => r.isFirst);
               },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// État vide affiché quand le filtre actif ne laisse passer aucun résultat
+  /// alors que la recherche en a trouvé.
+  Widget _buildFilteredEmptyState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(48),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 80,
+              height: 80,
+              decoration: BoxDecoration(
+                color: AppTheme.bgCard,
+                shape: BoxShape.circle,
+                border: Border.all(color: AppTheme.borderColor),
+              ),
+              child: const Icon(
+                Icons.filter_list_off,
+                size: 36,
+                color: AppTheme.textMuted,
+              ),
+            ),
+            const SizedBox(height: 24),
+            const Text(
+              'Aucun résultat pour ce filtre',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Des correspondances ont été trouvées, mais aucune ne '
+              'correspond au niveau de confiance sélectionné.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14,
+                color: AppTheme.textMuted,
+                height: 1.6,
+              ),
+            ),
+            const SizedBox(height: 32),
+            GradientButton(
+              label: 'Afficher tous les résultats',
+              icon: Icons.filter_list,
+              onPressed: () => setState(() => _filterQuality = null),
             ),
           ],
         ),
